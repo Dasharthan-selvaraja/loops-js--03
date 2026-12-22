@@ -109,6 +109,27 @@ const SEAT_HOLD_MINUTES = 10;
 const MAX_SEATS_PER_BOOKING = 6;
 const SEAT_STATUS = { AVAILABLE: "AVAILABLE", HELD: "HELD", BOOKED: "BOOKED" };
 
+// ----- Saved bookings (stays after refresh) -----
+const STORAGE_KEY = "busBookings";
+
+function loadBookings() {
+  try {
+    const list = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveBooking(record) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([...loadBookings(), record]));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 class BookingError extends Error {
   constructor(code, message) {
     super(message);
@@ -156,7 +177,6 @@ class BusReservationSystem {
     this.holds = new Map();
     this.bookings = new Map();
     this.holdCounter = 0;
-    this.bookingCounter = 0;
   }
 
   getBusOptions() {
@@ -207,7 +227,15 @@ class BusReservationSystem {
       }
       this.trips.set(key, seats);
     }
-    return this.trips.get(key);
+    const trip = this.trips.get(key);
+    // Mark saved bookings as booked
+    for (const b of loadBookings()) {
+      if (b.busCode !== busType || b.travelDate !== travelDate) continue;
+      for (const n of b.seatNos) {
+        Object.assign(trip.get(n), { status: SEAT_STATUS.BOOKED, holdId: null, bookingId: b.bookingId });
+      }
+    }
+    return trip;
   }
 
   _releaseExpiredHolds() {
@@ -318,8 +346,17 @@ class BusReservationSystem {
       };
     }
 
+    const clash = loadBookings().some((b) =>
+      b.busCode === hold.busType &&
+      b.travelDate === hold.travelDate &&
+      b.seatNos.some((n) => hold.seatNos.includes(n)));
+    if (clash) {
+      this._releaseHold(hold, "PAYMENT_FAILED");
+      return { success: false, ticket: null, message: "Seat already booked in another tab. Please choose again." };
+    }
+
     hold.status = "CONFIRMED";
-    const bookingId = `KC-${hold.travelDate.replace(/-/g, "")}-${String(++this.bookingCounter).padStart(4, "0")}`;
+    const bookingId = `KC-${hold.travelDate.replace(/-/g, "")}-${String(loadBookings().length + 1).padStart(4, "0")}`;
     for (const n of hold.seatNos) {
       const seat = this._getTrip(hold.busType, hold.travelDate).get(n);
       seat.status = SEAT_STATUS.BOOKED;
@@ -337,7 +374,12 @@ class BusReservationSystem {
       transactionId: result.transactionId,
     };
     this.bookings.set(bookingId, ticket);
-    return { success: true, ticket, message: "Payment successful. Booking confirmed." };
+    const saved = saveBooking({ ...ticket, busCode: hold.busType, seatNos: hold.seatNos });
+    return {
+      success: true,
+      ticket,
+      message: saved ? "Payment successful. Booking confirmed." : "Booking confirmed, but it could not be saved in this browser.",
+    };
   }
 }
 
@@ -514,6 +556,8 @@ $("payBtn").onclick = async () => {
 
 $("printBtn").onclick = () => window.print();
 
+// Update this page when another tab books a seat
+window.addEventListener("storage", render);
 setInterval(tick, 1000);
 render();
 </script>
